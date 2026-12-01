@@ -8,13 +8,44 @@ no build step, no server code. Works offline after the first open.
 - `index.html` – the app page
 - `app.js` – screens (Home, Add, Restock, History, Settings)
 - `calc.js` – all money / inventory math
+- `sync.js` – optional live sharing with the restaurant owner
 - `styles.css`, `manifest.webmanifest`, `sw.js` (offline cache), `icons/`
 
 ## Your data
-Everything is saved **only on your phone** (browser storage). Nothing is sent
-anywhere. Use **Settings → Export backup** often (save the .json to Google
-Drive or send it to yourself), and **Import backup** to restore it or move to
-a new phone. Clearing the browser data or uninstalling deletes it.
+Everything is saved **on your phone** (browser storage). Use **Settings → Export
+backup** often (save the .json to Google Drive or send it to yourself), and
+**Import backup** to restore it or move to a new phone. Clearing the browser
+data or uninstalling deletes it. The backup also holds your share-link key, so
+keep the file private.
+
+## Share with the owner (live, no accounts)
+**Settings → Share with owner (live) → Turn on live sharing.**
+
+- The app makes a long random **Owner link** like
+  `https://laarni-rgb.github.io/claw-tracker/#owner=claw-…&k=…`.
+  Tap **Copy link** (or **Send…**) and send it to the restaurant owner.
+- After every change you save, your phone sends the latest numbers (a couple of
+  seconds later). No internet? It waits and sends when you are back online, or
+  the next time you open the app. **Send numbers now** forces a send.
+- The owner opens the link and sees a **read-only Owner view** ("Owner view -
+  updates automatically"): owner share, claw and spiral sales, toy fees, net,
+  your share, toys in the machine / won / left, past payouts and recent
+  activity. It refreshes every 30 seconds and whenever he comes back to the
+  page. It never shows sample data and never touches any Claw Tracker data
+  saved in his own browser. Tip for the owner: bookmark the link (or "Add to
+  Home screen" from the link itself).
+- **Stop sharing** stops sending, clears the link from your phone and replaces
+  the online copy with a "sharing stopped" note. Turning it on again makes a
+  brand-new link.
+
+**Privacy tradeoff:** the shared copy (all entries and settings) is stored on
+the free public service [textdb.dev](https://textdb.dev) under the long random
+link id. There is no password: **anyone who has the link can read it**, so only
+send it to the owner. The service is free with no guarantees, so your phone
+(plus your backups) stays the main copy. Each upload is signed with a key that
+only your phone has; the link carries the matching public key, so if anyone
+else writes to that spot, the Owner view refuses to show it ("could not be
+verified"). Nothing about the link is stored in this repo.
 
 ## Put it online (free, pick one)
 The app must be served over **https** to install it and work offline.
