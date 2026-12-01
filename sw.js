@@ -1,7 +1,6 @@
 /* Offline cache for Claw Tracker. Bump VERSION when files change. */
-var VERSION = 'claw-tracker-v1';
-var FILES = ['./', './index.html', './styles.css', './calc.js', './app.js', './manifest.webmanifest',
-  './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './icons/apple-touch-icon.png'];
+var VERSION = 'claw-tracker-v2';
+var FILES = ['./', './index.html', './styles.css', './calc.js', './app.js', './manifest.webmanifest'];
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(VERSION).then(function (c) { return c.addAll(FILES); }).then(function () { return self.skipWaiting(); }));
 });
