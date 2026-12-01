@@ -57,3 +57,10 @@ th:first-child,td:first-child{text-align:left}th{font-size:12.5px;color:var(--mu
 body.owner{padding-bottom:calc(24px + env(safe-area-inset-bottom))}
 .owner-banner{margin-top:0;font-size:15px}
 #ownerLink{font-family:ui-monospace,Menlo,monospace}
+.locbar{display:flex;gap:8px;overflow-x:auto;margin:0 -14px 12px;padding:2px 14px 4px;scrollbar-width:none}
+.locbar::-webkit-scrollbar{display:none}
+.locbar button{flex:0 0 auto;min-height:42px;padding:8px 14px;border-radius:99px;border:1.5px solid var(--line);background:#fff;font:inherit;font-size:15px;font-weight:700;color:var(--ink);white-space:nowrap}
+.locbar button.on{border-color:var(--pri);background:var(--pri);color:#fff}
+.checks{display:flex;gap:16px;flex-wrap:wrap}
+label.chk{display:flex;align-items:center;gap:10px;font-weight:600;margin:10px 0 0}
+label.chk input{width:24px;height:24px;min-height:0;margin:0;accent-color:var(--pri)}

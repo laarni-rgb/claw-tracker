@@ -11,6 +11,29 @@ no build step, no server code. Works offline after the first open.
 - `sync.js` – optional live sharing with the restaurant owner
 - `styles.css`, `manifest.webmanifest`, `sw.js` (offline cache), `icons/`
 
+## Locations
+The app tracks several places, each with its own machines, prices, owner %,
+periods, payouts and restock plan:
+
+- **Samgyupsal (rename me)**: your original data (claw + spiral). Rename it in
+  **Settings → Locations**.
+- **Allen One Store**: claw only, ₱10/play, owner 20% of net, ₱30 per toy won,
+  about 1 win per 15 plays. Starts with the Dec 1, 2026 load of 33 toys
+  (8 Regular bear, 4 Care bear, 3 Fluffy ball, 4 Labubu, 4 Labubu box,
+  6 Wonder egg, 2 Keromi, 2 Squish).
+
+Use the location buttons at the top of **Home, Add, Restock and History**.
+**🌐 All locations** on Home adds up sales, toy fees, net, owner shares and your
+share across places. Each owner is still **paid per location** (Pay owner on
+that location's card). Add screens save to the selected location; if "All" is
+selected, the app asks which location first. History shows each entry's
+location. Old data and old backup files are upgraded automatically: everything
+becomes the first location and nothing is lost.
+
+Toy types are shared by all locations. "Surprise egg" and "Wonder egg" are
+kept as separate types (the app has no alias feature); same for "Keromi box"
+and "Keromi".
+
 ## Your data
 Everything is saved **on your phone** (browser storage). Use **Settings → Export
 backup** often (save the .json to Google Drive or send it to yourself), and
@@ -20,6 +43,12 @@ keep the file private.
 
 ## Share with the owner (live, no accounts)
 **Settings → Share with owner (live) → Turn on live sharing.**
+
+There is **one owner link**. It shows only the locations with
+**Include in owner link** turned on (Settings → Locations): on for Samgyupsal,
+**off for Allen One Store** by default, because each place has a different
+owner. The owner view shows a section per included location, with its own
+settle numbers. (Separate links per location could be added later.)
 
 - The app makes a long random **Owner link** like
   `https://laarni-rgb.github.io/claw-tracker/#owner=claw-…&k=…`.
