@@ -1,10 +1,13 @@
-/* Claw Tracker UI. All data stays on this phone (localStorage). */
+/* Claw Tracker UI. Data lives on this phone (localStorage); optional live sharing with the owner (sync.js). */
 (function () {
   'use strict';
   var C = window.ClawCalc;
+  var S = window.ClawSync;
   var KEY = 'clawTracker.v1';
   var app = document.getElementById('app');
   var state;
+  // Owner link (#owner=<id>&k=<key>): read-only view. Never reads or writes this browser's saved data.
+  var OWNER = S.parseOwnerHash(location.hash);
 
   // ---------- storage ----------
   function load() {
@@ -14,9 +17,117 @@
     } catch (e) { console.warn('Could not read saved data', e); }
     var s = C.seedState(); save(s); return s;
   }
-  function save(s) { localStorage.setItem(KEY, JSON.stringify(s || state)); }
-  state = load();
-  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
+  var rev = 0;
+  function save(s) {
+    s = s || state;
+    if (OWNER) return;
+    var sharing = s.sync && s.sync.enabled;
+    if (sharing) { s.sync.dirty = true; rev++; }
+    localStorage.setItem(KEY, JSON.stringify(s));
+    if (sharing && s === state) schedulePush();
+  }
+  function saveQuiet() { if (!OWNER) localStorage.setItem(KEY, JSON.stringify(state)); }
+  if (!OWNER) {
+    state = load();
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
+  }
+
+  // ---------- live sharing (editor side) ----------
+  var syncTimer = null, syncBusy = false, syncAgain = false, failCount = 0, syncPhase = '';
+  function syncOn() { return !OWNER && state && state.sync && state.sync.enabled && S.validId(state.sync.id); }
+  function schedulePush(ms) { if (!syncOn()) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncPush, ms == null ? 1500 : ms); }
+  function syncPush() {
+    clearTimeout(syncTimer);
+    if (!syncOn()) return Promise.resolve(false);
+    if (syncBusy) { syncAgain = true; return Promise.resolve(false); }
+    if (navigator.onLine === false) { syncPhase = 'offline'; showSync(); return Promise.resolve(false); }
+    syncBusy = true; syncAgain = false; syncPhase = 'sending'; showSync();
+    var sy = state.sync, r = rev, okFlag = false;
+    return S.buildPayload(state, sy).then(function (body) { return S.push(sy.id, body); }).then(function () {
+      okFlag = true; failCount = 0; syncPhase = '';
+      if (!state.sync || state.sync.id !== sy.id) return;
+      state.sync.lastPush = Date.now(); state.sync.lastError = '';
+      if (rev === r) state.sync.dirty = false;
+      saveQuiet();
+    }).catch(function (e) {
+      failCount++; syncPhase = navigator.onLine === false ? 'offline' : 'error';
+      if (state.sync && state.sync.id === sy.id) { state.sync.lastError = (e && e.message) || 'Upload failed'; saveQuiet(); }
+      schedulePush(Math.min(300000, 15000 * Math.pow(2, failCount - 1)));
+    }).then(function () {
+      syncBusy = false; showSync();
+      if (okFlag && (syncAgain || (state.sync && state.sync.dirty))) schedulePush(300);
+      return okFlag;
+    });
+  }
+  function syncText() {
+    var sy = state.sync; if (!sy) return '';
+    if (syncPhase === 'sending') return '⏳ Sending latest numbers…';
+    if (syncPhase === 'offline' || (sy.dirty && navigator.onLine === false)) return '📴 No internet. Changes will be sent when you are back online.';
+    if (syncPhase === 'error' || (sy.dirty && sy.lastError)) return '⚠️ Could not send yet (' + esc(sy.lastError || 'error') + '). Will retry automatically.';
+    if (sy.dirty) return '⏳ Waiting to send…';
+    if (sy.lastPush) return '✅ Owner sees your latest numbers (sent ' + tfmt(sy.lastPush) + ')';
+    return '⏳ Waiting to send…';
+  }
+  function showSync() { var el = document.getElementById('syncStatus'); if (el) el.innerHTML = syncText(); }
+  function shareBase() { return location.href.split('#')[0].split('?')[0].replace(/index\.html$/, ''); }
+  function tfmt(ms) { var d = new Date(ms); return d.toLocaleString('en-PH', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); }
+  function enableSharing() {
+    var b = document.getElementById('shareOn'); if (b) { b.disabled = true; b.textContent = 'Turning on…'; }
+    return S.genKeys().catch(function () { return null; }).then(function (k) {
+      state.sync = { id: S.newId(), priv: k ? k.priv : null, pub: k ? k.pub : null, enabled: true, dirty: true, created: Date.now() };
+      rev++; saveQuiet(); render(); toast('Live sharing on');
+      return syncPush();
+    });
+  }
+  function stopSharing() {
+    if (!state.sync) return Promise.resolve();
+    if (!confirm('Stop sharing with the owner? The old owner link will stop working. You can turn sharing on again later (it makes a new link).')) return Promise.resolve();
+    var id = state.sync.id;
+    delete state.sync; clearTimeout(syncTimer); syncPhase = ''; saveQuiet();
+    render();
+    return S.push(id, S.stoppedPayload()).then(function () { toast('Sharing stopped'); })
+      .catch(function () { toast('Stopped. (Offline: the old link keeps the last numbers it got.)'); });
+  }
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return legacyCopy(text); });
+    return Promise.resolve(legacyCopy(text));
+  }
+  function legacyCopy(text) {
+    var ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select(); var ok = false; try { ok = document.execCommand('copy'); } catch (e) { ok = false; } ta.remove(); return ok;
+  }
+  function shareCard() {
+    var sy = state.sync;
+    var privacy = '<div class="note info small">🔒 <b>Privacy:</b> a copy of your data (sales, toys, entries and settings) is stored on a free public service (textdb.dev) under a long random link. There is no password: <b>anyone who has the link can see it</b>, so only send it to the owner. The owner view is read-only. Your phone stays the main copy.</div>';
+    if (!sy || !sy.enabled) {
+      return '<div class="card stack" data-testid="share-card"><h3>👀 Share with owner (live)</h3>' +
+        '<p class="small" style="margin:0">Let the restaurant owner open the app on his own phone and see the owner share, sales, toy fees and toys. It updates by itself every time you save something here.</p>' +
+        privacy + '<button class="btn" id="shareOn" type="button">Turn on live sharing</button></div>';
+    }
+    var link = S.ownerLink(shareBase(), sy);
+    return '<div class="card stack" data-testid="share-card"><h3>👀 Share with owner (live)</h3>' +
+      '<div class="small" id="syncStatus" data-testid="sync-status">' + syncText() + '</div>' +
+      '<label for="ownerLink" style="margin-bottom:0">Owner link (send this to the owner)</label><input id="ownerLink" readonly value="' + esc(link) + '" data-testid="owner-link" style="font-size:14px">' +
+      '<div class="grid2"><button class="btn" id="copyLink" type="button">📋 Copy link</button>' +
+      (navigator.share ? '<button class="btn sec" id="shareLink" type="button">📤 Send…</button>' : '<button class="btn sec" id="syncNow" type="button">🔄 Send now</button>') + '</div>' +
+      (navigator.share ? '<button class="btn ghost" id="syncNow" type="button">🔄 Send numbers now</button>' : '') +
+      privacy + '<button class="btn danger" id="shareOff" type="button">Stop sharing</button></div>';
+  }
+  function bindShareCard() {
+    var on = document.getElementById('shareOn'); if (on) on.onclick = enableSharing;
+    var off = document.getElementById('shareOff'); if (off) off.onclick = stopSharing;
+    var now = document.getElementById('syncNow'); if (now) now.onclick = function () { failCount = 0; syncPush().then(function (ok) { if (ok) toast('Sent'); }); };
+    var cp = document.getElementById('copyLink'), inp = document.getElementById('ownerLink');
+    if (cp) cp.onclick = function () { copyText(inp.value).then(function (ok) { if (ok) toast('Link copied'); else { inp.select(); toast('Select the link and copy it'); } }); };
+    var sh = document.getElementById('shareLink');
+    if (sh) sh.onclick = function () { navigator.share({ title: 'Claw Tracker (owner view)', text: 'Live numbers for the claw & spiral machines:', url: inp.value }).catch(function () {}); };
+    if (inp) inp.onfocus = function () { inp.select(); };
+  }
+  if (!OWNER) {
+    window.addEventListener('online', function () { if (syncOn() && state.sync.dirty) { failCount = 0; schedulePush(500); } showSync(); });
+    window.addEventListener('offline', showSync);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden && syncOn() && state.sync.dirty) schedulePush(500); });
+  }
 
   // ---------- helpers ----------
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -313,7 +424,7 @@
 
   function viewSettings() {
     var s = state.settings;
-    var html = '<h1>Settings</h1><form id="sf">';
+    var html = '<h1>Settings</h1>' + shareCard() + '<form id="sf">';
     SETTING_FIELDS.forEach(function (g) {
       html += '<div class="card"><h3>' + g[0] + '</h3>';
       g[1].forEach(function (f) {
@@ -325,11 +436,11 @@
     html += '<button class="btn" type="submit">Save settings</button></form>';
     html += '<div class="card" style="margin-top:12px"><h3>Toy types</h3><div class="chips">' + state.toyTypes.map(function (t, i) { return '<span class="chip">' + esc(t) + '<button type="button" data-rmtype="' + i + '" aria-label="Remove ' + esc(t) + '">✕</button></span>'; }).join('') + '</div>' +
       '<div class="inline" style="margin-top:10px"><input id="newType" placeholder="New toy type"><button type="button" class="btn sec sm" id="addType">Add</button></div><p class="muted tiny">Removing a type only hides it from forms. Old entries keep it.</p></div>';
-    html += '<div class="card stack"><h3>Backup (data is only on this phone)</h3><button class="btn sec" id="exp" type="button">⬇️ Export backup (JSON)</button>' +
+    html += '<div class="card stack"><h3>Backup</h3><button class="btn sec" id="exp" type="button">⬇️ Export backup (JSON)</button>' +
       '<label class="btn ghost" style="margin:10px 0 0;font-weight:700" for="imp">⬆️ Import backup</label><input id="imp" type="file" accept="application/json,.json" style="display:none">' +
       '<p class="muted tiny">Export often and keep the file in Google Drive or Messenger. Clearing the browser deletes the data.</p>' +
       '<button class="btn danger" id="reset" type="button">Reset to starting data</button></div>' +
-      '<p class="muted tiny" style="text-align:center">Claw Tracker v1 · ' + state.entries.length + ' entries</p>';
+      '<p class="muted tiny" style="text-align:center">Claw Tracker v1.1 · ' + state.entries.length + ' entries</p>';
     return { html: html, after: function () {
       var sf = document.getElementById('sf');
       sf.onsubmit = function (ev) { ev.preventDefault();
@@ -340,9 +451,10 @@
         save(); header(); toast('Settings saved'); };
       app.querySelectorAll('[data-rmtype]').forEach(function (b) { b.onclick = function () { var t = state.toyTypes[+b.dataset.rmtype]; if (confirm('Remove "' + t + '" from the list?')) { state.toyTypes.splice(+b.dataset.rmtype, 1); save(); render(); } }; });
       document.getElementById('addType').onclick = function () { var v = document.getElementById('newType').value.trim(); if (v && state.toyTypes.indexOf(v) < 0) { state.toyTypes.push(v); save(); render(); toast('Added ' + v); } };
+      bindShareCard();
       document.getElementById('exp').onclick = exportBackup;
       document.getElementById('imp').onchange = function (ev) { importBackup(ev.target.files[0]); ev.target.value = ''; };
-      document.getElementById('reset').onclick = function () { if (confirm('Erase everything and go back to the starting data (Nov 27 toys + ₱1,740 sales)? Export a backup first if unsure.')) { state = C.seedState(); save(); header(); render(); toast('Reset done'); } };
+      document.getElementById('reset').onclick = function () { if (confirm('Erase everything and go back to the starting data (Nov 27 toys + ₱1,740 sales)? Export a backup first if unsure.')) { var sy = state.sync; state = C.seedState(); if (sy) state.sync = sy; save(); header(); render(); toast('Reset done'); } };
     } };
   }
 
@@ -371,6 +483,7 @@
         var o = C.validateState(JSON.parse(r.result));
         delete o.app; delete o.exportedAt;
         if (!confirm('Replace all data on this phone with this backup (' + o.entries.length + ' entries)?')) return;
+        if (!o.sync && state.sync) o.sync = state.sync;
         state = o; save(); header(); render(); toast('Backup loaded');
       } catch (e) { alert('Could not import: ' + e.message); }
     };
@@ -380,6 +493,7 @@
   // ---------- router ----------
   function header() { document.getElementById('locName').textContent = state.settings.locationName; }
   function render() {
+    if (S.parseOwnerHash(location.hash)) { location.reload(); return; }
     var h = parseHash(), p = h.path, out;
     var tab = p[0];
     if (tab === 'add' && p[1]) {
@@ -397,11 +511,120 @@
     if (f && out.entry) document.getElementById('del').onclick = function () { if (delEntry(out.entry.id)) go('#/history'); };
     window.scrollTo(0, 0);
   }
-  window.addEventListener('hashchange', render);
-  header(); render();
+  // ---------- owner view (read-only) ----------
+  var own = { data: null, updatedAt: null, verified: false, checkedAt: null, error: null, busy: false, lastTry: 0 };
+  function ownerStart() {
+    document.body.classList.add('owner');
+    var tabs = document.querySelector('.tabs'); if (tabs) tabs.remove();
+    var man = document.querySelector('link[rel="manifest"]'); if (man) man.remove(); // "Add to Home screen" keeps this owner link
+    document.title = 'Claw Tracker · Owner view';
+    document.getElementById('locName').textContent = 'Owner view';
+    window.addEventListener('hashchange', function () { location.reload(); });
+    if (!OWNER.valid) { own.error = { code: 'badlink' }; renderOwner(); return; }
+    renderOwner(); ownerPoll(true);
+    setInterval(function () { if (!document.hidden) ownerPoll(); }, 30000);
+    window.addEventListener('focus', function () { ownerPoll(); });
+    window.addEventListener('online', function () { ownerPoll(true); });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) ownerPoll(); });
+  }
+  function ownerPoll(force) {
+    if (own.busy || (!force && Date.now() - own.lastTry < 4000)) return Promise.resolve();
+    own.busy = true; own.lastTry = Date.now();
+    return S.pull(OWNER.id).then(function (text) { return S.parsePayload(text, OWNER.pub); }).then(function (r) {
+      own.data = r.data; own.updatedAt = r.updatedAt; own.verified = r.verified; own.error = null;
+    }).catch(function (e) {
+      var code = e && e.code;
+      if (code === 'empty' || code === 'stopped' || code === 'unverified' || code === 'bad') own.data = null;
+      own.error = { code: code || 'net', msg: e && e.message };
+    }).then(function () { own.checkedAt = Date.now(); own.busy = false; renderOwner(); });
+  }
+  function ownerMsg(code) {
+    var m = {
+      badlink: ['🔗 This link is incomplete', 'Please ask Laarni to send the owner link again (copy the whole link).'],
+      empty: ['⏳ Nothing shared yet', 'The link works, but no numbers have arrived yet. This page checks again every 30 seconds.'],
+      stopped: ['⏸️ Sharing was stopped', 'Laarni turned off sharing for this link. Ask her for a new link if needed.'],
+      unverified: ['⚠️ Numbers could not be verified', 'The data at this link was not saved by Laarni\'s app, so it is not shown. Please tell Laarni.'],
+      bad: ['⚠️ Could not read the numbers', 'Ask Laarni to open her app once (with internet) and send the link again.'],
+      net: ['📴 Can\'t load the numbers right now', 'Check your internet connection. This page keeps trying every 30 seconds.']
+    };
+    return m[code] || m.net;
+  }
+  function ago(ms) {
+    var s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (s < 60) return 'just now'; if (s < 3600) return Math.round(s / 60) + ' min ago';
+    if (s < 86400) return Math.round(s / 3600) + ' h ago'; return Math.round(s / 86400) + ' d ago';
+  }
+  function ownerMoney(r, pct, est) {
+    var e = est ? ' <span class="pill est">estimate</span>' : '';
+    return '<div class="row"><span>Sales</span><b>' + peso(r.sales) + '</b></div>' +
+      '<div class="row"><span>Toy fees' + e + '</span><b>− ' + peso(r.toyFee) + '</b></div>' +
+      '<div class="row"><span>Net</span><b>' + peso(r.net) + '</b></div>' +
+      '<div class="row"><span><b>Owner share' + (pct != null ? ' (' + pct + '%)' : '') + '</b></span><b>' + peso(r.owner) + '</b></div>' +
+      '<div class="row"><span>Laarni\'s share</span><b>' + peso(r.mine) + '</b></div>';
+  }
+  function renderOwner() {
+    var html = '<div class="note info owner-banner" data-testid="owner-banner">👀 <b>Owner view - updates automatically</b><div class="tiny">Read-only. Numbers come straight from Laarni\'s Claw Tracker.</div></div>';
+    if (!own.data) {
+      if (!own.error) html += '<div class="card"><p class="muted" data-testid="owner-loading">Loading the latest numbers…</p></div>';
+      else { var mm = ownerMsg(own.error.code); html += '<div class="card" data-testid="owner-error"><h3>' + mm[0] + '</h3><p class="small muted" style="margin:0">' + mm[1] + '</p></div>'; }
+      app.innerHTML = html; return;
+    }
+    if (own.error) html += '<div class="note small" data-testid="owner-stale">📴 Could not refresh just now. Showing the numbers from ' + (own.updatedAt ? ago(Date.parse(own.updatedAt)) : 'before') + '. Will keep trying.</div>';
+    var c = C.computePeriods(own.data), s = c.settings, p = c.current, t = p.total, claw = p.machines.claw, sp = p.machines.spiral;
+    var spOn = sp.sales > 0 || C.sumMap(sp.available) > 0;
+    document.getElementById('locName').textContent = (s.locationName || '') + ' · Owner view';
+    html += '<div class="card hero"><div class="label">Owner share this period</div><div class="big" data-testid="owner-share">' + peso(t.owner) + '</div>' +
+      '<div class="muted small">' + dfmt(p.start) + ' → ' + dfmt(today()) + ' · ' + s.ownerPctClaw + '% of claw net' + (spOn ? ' + ' + s.ownerPctSpiral + '% of spiral net' : '') + '</div>' +
+      (t.estimated ? '<div class="small" style="margin-top:6px">⚠️ Toys won are estimated until the next stock count.</div>' : '<div class="small" style="margin-top:6px">✅ Based on a real stock count.</div>') +
+      '<div style="margin-top:10px" class="row"><span>Total sales</span><b data-testid="owner-sales">' + peso(t.sales) + '</b></div>' +
+      '<div class="row"><span>Toy fees</span><b>− ' + peso(t.toyFee) + '</b></div>' +
+      '<div class="row"><span>Net</span><b>' + peso(t.net) + '</b></div>' +
+      '<div class="row"><span>Laarni\'s share</span><b data-testid="owner-laarni">' + peso(t.mine) + '</b></div></div>';
+    [claw].concat(spOn ? [sp] : []).forEach(function (r) {
+      var isClaw = r.machine === 'claw';
+      html += '<div class="card" data-testid="owner-card-' + r.machine + '"><div class="mhead"><h3>' + (isClaw ? '🕹️ ' : '🌀 ') + mlabel(r.machine) + '</h3>' + mpill(r.machine) + '</div>' +
+        ownerMoney(r, isClaw ? s.ownerPctClaw : s.ownerPctSpiral, isClaw && r.estimated) +
+        '<div class="row"><span>Plays (' + peso(isClaw ? s.playPriceClaw : s.playPriceSpiral) + ' each)</span><b>' + nfmt(r.plays, 0) + '</b></div>' +
+        '<div class="row"><span>Toys in machine this period</span><b>' + C.sumMap(r.available) + '</b></div>' +
+        '<div class="row"><span>Toys won' + (r.estimated ? ' <span class="pill est">estimate</span>' : ' <span class="pill ok">actual</span>') + '</span><b>' + r.wonTotal + '</b></div>' +
+        '<div class="row"><span>Toys left' + (r.estimated ? ' <span class="pill est">estimate</span>' : '') + '</span><b>' + r.remainingTotal + '</b></div>' +
+        (isClaw ? '<div class="muted tiny">Toy fee ' + peso(s.clawToyFee) + ' per toy won.' + (r.countDate ? ' Last stock count: ' + dfmt(r.countDate) + '.' : '') + '</div>' : '<div class="muted tiny">Every play gives 1 toy (' + peso(s.spiralToyCost) + ').</div>') +
+        '</div>';
+    });
+    var paid = own.data.entries.filter(function (e) { return e.kind === 'settlement'; }).sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+    if (paid.length) {
+      html += '<div class="card"><h3>💸 Past payouts</h3>' + paid.map(function (e) {
+        return '<div class="row"><span>' + dfmt(e.date) + (e.snapshot ? '<br><span class="muted tiny">Owner share due ' + peso(e.snapshot.owner) + (e.snapshot.estimated ? ' (estimate)' : '') + '</span>' : '') + '</span><b>' + peso(e.amount) + '</b></div>';
+      }).join('') + '</div>';
+    }
+    var list = own.data.entries.slice().sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : (b.created || 0) - (a.created || 0); }).slice(0, 12);
+    html += '<h2>Recent activity</h2>';
+    if (!list.length) html += '<p class="muted">Nothing yet.</p>';
+    list.forEach(function (e) {
+      var x = entryText(e);
+      html += '<div class="card entry" data-testid="owner-entry"><div class="ic">' + x.ic + '</div><div class="body"><div class="row" style="padding:0"><b>' + x.t + '</b><span class="muted small">' + dshort(e.date) + '</span></div>' +
+        '<div class="muted small">' + x.d + '</div>' + (e.note ? '<div class="small">📝 ' + esc(e.note) + '</div>' : '') + '</div></div>';
+    });
+    html += '<p class="muted tiny" style="text-align:center" data-testid="owner-updated">Numbers saved by Laarni: ' + (own.updatedAt ? tfmt(Date.parse(own.updatedAt)) + ' (' + ago(Date.parse(own.updatedAt)) + ')' : '—') +
+      '<br>Last checked: ' + (own.checkedAt ? tfmt(own.checkedAt) : '—') + (own.verified ? ' · ✅ verified' : '') + '</p>';
+    app.innerHTML = html;
+  }
+
+  if (OWNER) ownerStart();
+  else {
+    window.addEventListener('hashchange', render);
+    header(); render();
+    if (syncOn() && state.sync.dirty) schedulePush(800);
+  }
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function (e) { console.warn('SW failed', e); }); });
+    // When a new version takes over, reload once so the new code runs (not in the middle of a form).
+    var hadCtrl = !!navigator.serviceWorker.controller, reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!hadCtrl || reloaded || (!OWNER && /^#\/?add\//.test(location.hash))) return;
+      reloaded = true; location.reload();
+    });
   }
-  window.__claw = { get state() { return state; } };
+  window.__claw = { get state() { return state; }, get owner() { return OWNER ? own : null; }, syncPush: syncPush };
 })();

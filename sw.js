@@ -1,15 +1,19 @@
 /* Offline cache for Claw Tracker. Bump VERSION when files change. */
-var VERSION = 'claw-tracker-v2';
-var FILES = ['./', './index.html', './styles.css', './calc.js', './app.js', './manifest.webmanifest'];
+var VERSION = 'claw-tracker-v3';
+var FILES = ['./', './index.html', './styles.css', './calc.js', './sync.js', './app.js', './manifest.webmanifest'];
 self.addEventListener('install', function (e) {
-  e.waitUntil(caches.open(VERSION).then(function (c) { return c.addAll(FILES); }).then(function () { return self.skipWaiting(); }));
+  // cache: 'reload' skips the browser's HTTP cache so a new version never caches old files.
+  e.waitUntil(caches.open(VERSION).then(function (c) {
+    return c.addAll(FILES.map(function (f) { return new Request(f, { cache: 'reload' }); }));
+  }).then(function () { return self.skipWaiting(); }));
 });
 self.addEventListener('activate', function (e) {
   e.waitUntil(caches.keys().then(function (keys) {
     return Promise.all(keys.filter(function (k) { return k !== VERSION; }).map(function (k) { return caches.delete(k); }));
   }).then(function () { return self.clients.claim(); }));
 });
-// Stale-while-revalidate: open instantly from cache, refresh in background when online.
+// Stale-while-revalidate for the app's own files: open instantly from cache, refresh in background.
+// Live owner data (textdb.dev) is another origin, so it is never cached here and always comes fresh.
 self.addEventListener('fetch', function (e) {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== self.location.origin) return;
   e.respondWith(caches.open(VERSION).then(function (cache) {
