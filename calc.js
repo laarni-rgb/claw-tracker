@@ -25,6 +25,41 @@
 
   var DEFAULT_TOY_TYPES = ['Labubu', 'Labubu box', 'Regular bear', 'Care bear', 'Surprise egg', 'Keromi box'];
 
+  // ---------- locations ----------
+  // Settings that belong to one location (each place has its own prices, owner % and period dates).
+  // Everything else in state.settings (restock plan, buy costs, target) is shared by all locations.
+  var LOC_KEYS = ['firstPeriodStart', 'playPriceClaw', 'playPriceSpiral', 'ownerPctClaw', 'ownerPctSpiral', 'clawToyFee', 'clawPlaysPerWin', 'spiralToyCost'];
+  var OLD_DEFAULT_NAME = 'Samgyupsal Place';
+  var FIRST_LOC_NAME = 'Samgyupsal (rename me)';
+  var ALLEN_LOAD = { 'Regular bear': 8, 'Care bear': 4, 'Fluffy ball': 3, 'Labubu': 4, 'Labubu box': 4, 'Wonder egg': 6, 'Keromi': 2, 'Squish': 2 };
+  var ALLEN_TYPES = ['Fluffy ball', 'Wonder egg', 'Keromi', 'Squish'];
+
+  function pick(o, keys) { var r = {}; keys.forEach(function (k) { if (o && o[k] !== undefined) r[k] = o[k]; }); return r; }
+  function newLocation(name, opt) {
+    opt = opt || {};
+    return {
+      id: opt.id || ('L' + uid()), name: name || 'New location',
+      machines: opt.machines || ['claw'], shareWithOwner: !!opt.share,
+      settings: Object.assign(pick(DEFAULT_SETTINGS, LOC_KEYS), opt.settings || {})
+    };
+  }
+  function findLoc(state, id) { var l = (state.locations || []).filter(function (x) { return x.id === id; })[0]; return l || (state.locations || [])[0]; }
+
+  // One-time update (Dec 1, 2026): second location Allen One Store with its first toy load.
+  function addAllenOneStore(state) {
+    state.flags = state.flags || {};
+    if (state.flags.allenOneStore) return false;
+    state.flags.allenOneStore = true;
+    if (state.locations.some(function (l) { return /allen\s*one/i.test(l.name); })) return false;
+    var id = state.locations.some(function (l) { return l.id === 'loc2'; }) ? 'L' + uid() : 'loc2';
+    state.locations.push(newLocation('Allen One Store', { id: id, machines: ['claw'], share: false,
+      settings: { firstPeriodStart: '2026-12-01', playPriceClaw: 10, ownerPctClaw: 20, clawToyFee: 30, clawPlaysPerWin: 15 } }));
+    ALLEN_TYPES.forEach(function (t) { if (state.toyTypes.indexOf(t) < 0) state.toyTypes.push(t); });
+    state.entries.push({ id: 'allen-load-20261201', created: Date.parse('2026-12-01T20:00:00+08:00'), kind: 'load', machine: 'claw', loc: id,
+      date: '2026-12-01', items: Object.assign({}, ALLEN_LOAD), note: 'First load (Allen One Store)' });
+    return true;
+  }
+
   var _n = 0;
   function uid() { return 'e' + Date.now().toString(36) + (_n++).toString(36) + Math.random().toString(36).slice(2, 6); }
 
@@ -32,10 +67,11 @@
     var t0 = Date.parse('2026-12-01T12:00:00+08:00');
     var k = 0;
     function e(o) { o.id = 'seed' + (k++); o.created = t0 + k; return o; }
-    return {
-      version: 1,
+    var st = {
+      version: 2,
       settings: Object.assign({}, DEFAULT_SETTINGS),
       toyTypes: DEFAULT_TOY_TYPES.slice(),
+      locations: [newLocation(FIRST_LOC_NAME, { id: 'loc1', machines: ['claw', 'spiral'], share: true, settings: pick(DEFAULT_SETTINGS, LOC_KEYS) })],
       entries: [
         e({ kind: 'load', machine: 'claw', date: '2026-11-27', items: { 'Labubu': 5, 'Labubu box': 3, 'Care bear': 5, 'Keromi box': 3, 'Regular bear': 8, 'Surprise egg': 10 }, note: 'First load' }),
         e({ kind: 'load', machine: 'claw', date: '2026-11-28', items: { 'Keromi box': 4 }, note: '' }),
@@ -43,6 +79,9 @@
         e({ kind: 'sale', machine: 'claw', date: '2026-12-01', amount: 1740, note: 'Total sales since Nov 27' })
       ]
     };
+    st.entries.forEach(function (x) { x.loc = 'loc1'; });
+    addAllenOneStore(st);
+    return st;
   }
 
   // ---------- helpers ----------
@@ -232,23 +271,69 @@
     return { rows: out, summary: summary, settings: s, today: today };
   }
 
+  // Checks a saved state / backup and upgrades old (v1, single-location) data without losing anything:
+  // the old data becomes the first location; every old entry is assigned to it.
   function validateState(o) {
     if (!o || typeof o !== 'object' || !Array.isArray(o.entries)) throw new Error('Not a Claw Tracker backup file.');
+    var rawName = o.settings && typeof o.settings.locationName === 'string' ? o.settings.locationName.trim() : '';
     o.settings = Object.assign({}, DEFAULT_SETTINGS, o.settings || {});
     o.toyTypes = Array.isArray(o.toyTypes) && o.toyTypes.length ? o.toyTypes : DEFAULT_TOY_TYPES.slice();
+    if (!Array.isArray(o.locations) || !o.locations.length) {
+      var name = rawName && rawName !== OLD_DEFAULT_NAME ? rawName : FIRST_LOC_NAME;
+      o.locations = [newLocation(name, { id: 'loc1', machines: ['claw', 'spiral'], share: true, settings: pick(o.settings, LOC_KEYS) })];
+    }
+    var seen = {};
+    o.locations.forEach(function (l, i) {
+      if (!l.id || seen[l.id]) l.id = 'L' + uid();
+      seen[l.id] = true;
+      l.name = String(l.name || ('Location ' + (i + 1))).trim() || ('Location ' + (i + 1));
+      l.machines = (Array.isArray(l.machines) ? l.machines : MACHINES).filter(function (m) { return MACHINES.indexOf(m) >= 0; });
+      if (!l.machines.length) l.machines = ['claw'];
+      l.shareWithOwner = !!l.shareWithOwner;
+      l.settings = Object.assign(pick(o.settings, LOC_KEYS), l.settings || {});
+    });
+    var first = o.locations[0].id;
     o.entries.forEach(function (e) {
       if (!e.id) e.id = uid();
       if (!e.date || !/^\d{4}-\d{2}-\d{2}$/.test(e.date)) throw new Error('Bad date in backup.');
       if (['sale', 'load', 'count', 'settlement'].indexOf(e.kind) < 0) throw new Error('Unknown entry type: ' + e.kind);
+      if (!e.loc || !seen[e.loc]) e.loc = first;
     });
-    o.version = 1;
+    o.version = 2;
     return o;
+  }
+
+  // The data of one location, shaped like the old single-location state, so all the math above works unchanged.
+  function locState(state, id) {
+    var loc = findLoc(state, id);
+    return {
+      version: state.version, location: loc, toyTypes: state.toyTypes,
+      settings: Object.assign({}, DEFAULT_SETTINGS, state.settings || {}, loc.settings || {}, { locationName: loc.name }),
+      entries: (state.entries || []).filter(function (e) { return e.loc === loc.id; })
+    };
+  }
+
+  // Current period of every location + grand totals (money only; each owner is still paid per location).
+  function overview(state) {
+    var list = (state.locations || []).map(function (l) {
+      var c = computePeriods(locState(state, l.id));
+      return { location: l, current: c.current, total: c.current.total, settings: c.settings };
+    });
+    var total = { sales: 0, toyFee: 0, net: 0, owner: 0, mine: 0, wonTotal: 0, remainingTotal: 0, estimated: false };
+    list.forEach(function (x) {
+      ['sales', 'toyFee', 'net', 'owner', 'mine'].forEach(function (k) { total[k] = round2(total[k] + x.total[k]); });
+      total.wonTotal += x.total.wonTotal; total.remainingTotal += x.total.remainingTotal;
+      total.estimated = total.estimated || (x.total.estimated && x.total.wonTotal > 0);
+    });
+    return { locations: list, total: total };
   }
 
   var api = {
     MACHINES: MACHINES, MACHINE_LABEL: MACHINE_LABEL, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_TOY_TYPES: DEFAULT_TOY_TYPES,
     seedState: seedState, settle: settle, distribute: distribute, machinePeriod: machinePeriod,
     computePeriods: computePeriods, inventoryPlan: inventoryPlan, validateState: validateState,
+    LOC_KEYS: LOC_KEYS, FIRST_LOC_NAME: FIRST_LOC_NAME, ALLEN_LOAD: ALLEN_LOAD, newLocation: newLocation, findLoc: findLoc,
+    addAllenOneStore: addAllenOneStore, locState: locState, overview: overview,
     todayStr: todayStr, addDays: addDays, daysBetween: daysBetween, uid: uid, sumMap: sumMap, round2: round2
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

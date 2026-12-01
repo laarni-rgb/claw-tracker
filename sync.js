@@ -51,9 +51,15 @@
       .catch(function () { return false; });
   }
 
-  // Only the business data is shared, never the sync keys.
+  // Only the business data is shared, never the sync keys, and only locations marked "Include in owner link".
   function publicData(state) {
-    return { version: state.version || 1, settings: state.settings, toyTypes: state.toyTypes, entries: state.entries };
+    if (!Array.isArray(state.locations)) return { version: state.version || 1, settings: state.settings, toyTypes: state.toyTypes, entries: state.entries };
+    var locs = state.locations.filter(function (l) { return l.shareWithOwner; });
+    var ids = locs.map(function (l) { return l.id; });
+    return {
+      version: state.version, settings: state.settings, toyTypes: state.toyTypes, locations: locs,
+      entries: state.entries.filter(function (e) { return ids.indexOf(e.loc) >= 0; })
+    };
   }
 
   // Envelope stored online. `data` is a JSON string so the signature covers exact bytes.
