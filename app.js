@@ -63,6 +63,8 @@
     }).join('');
   }
   if (!OWNER) app.addEventListener('click', function (ev) {
+    if (ev.target.closest('#claw2Add')) { addClaw2(); return; }
+    if (ev.target.closest('#claw2Hide')) { state.flags = state.flags || {}; state.flags.claw2Dismissed = true; save(); render(); toast('Hidden. You can still add it in Settings.'); return; }
     var b = ev.target.closest('[data-loc]'); if (!b) return;
     setCur(b.dataset.loc); header(); render();
   });
@@ -176,8 +178,18 @@
   function dfmt(s) { if (!s) return ''; var p = s.split('-'); return MON[+p[1] - 1] + ' ' + (+p[2]) + ', ' + p[0]; }
   function dshort(s) { var p = s.split('-'); return MON[+p[1] - 1] + ' ' + (+p[2]); }
   function today() { return C.todayStr(); }
-  function mlabel(m) { return C.MACHINE_LABEL[m]; }
-  function mpill(m) { return '<span class="pill ' + m + '">' + (m === 'claw' ? 'Claw' : 'Spiral') + '</span>'; }
+  function curS(s) { return s || (V && V.settings) || {}; }
+  function mlabel(m, s) { return C.machineName(curS(s), m); }
+  function multiClaw(s) { return (curS(s).machineList || []).filter(function (x) { return C.kind(x) === 'claw'; }).length > 1; }
+  function mshort(m, s) { return C.kind(m) === 'spiral' ? 'Spiral' : multiClaw(s) ? 'Claw ' + (m === 'claw' ? 1 : m.slice(4)) : 'Claw'; }
+  function micon(m) { return C.kind(m) === 'spiral' ? '🌀 ' : '🕹️ '; }
+  function mpill(m, s) { return '<span class="pill ' + C.kind(m) + '">' + mshort(m, s) + '</span>'; }
+  // Toys in this list whose fee differs from the location's toy fee, e.g. "Gum drop ₱10, King Joy ₱10".
+  function feeNote(s, types) {
+    s = curS(s);
+    var odd = types.filter(function (t) { return C.toyFee(s, t) !== Number(s.clawToyFee); });
+    return odd.length ? odd.map(function (t) { return esc(t) + ' ' + peso(C.toyFee(s, t)); }).join(', ') : '';
+  }
   function toast(msg) { var t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(function () { t.classList.remove('show'); }, 2200); }
   function go(h) { location.hash = h; }
   function findEntry(id) { return state.entries.filter(function (e) { return e.id === id; })[0]; }
@@ -195,9 +207,9 @@
   }
   function machineSeg(sel) {
     var ms = V.location.machines.slice(); if (ms.indexOf(sel) < 0) ms.push(sel);
-    if (ms.length === 1) return '<label>Machine</label><p style="margin:0;font-weight:600">' + (sel === 'claw' ? '🕹️ Claw machine' : '🌀 Spiral machine') + '</p><input type="hidden" name="machine" value="' + sel + '">';
+    if (ms.length === 1) return '<label>Machine</label><p style="margin:0;font-weight:600">' + micon(sel) + esc(mlabel(sel)) + '</p><input type="hidden" name="machine" value="' + sel + '">';
     return '<label>Machine</label><div class="seg" data-seg="machine">' + ms.map(function (m) {
-      return '<button type="button" data-val="' + m + '" class="' + (m === sel ? 'on' : '') + '">' + (m === 'claw' ? '🕹️ Claw' : '🌀 Spiral') + '</button>';
+      return '<button type="button" data-val="' + m + '" class="' + (m === sel ? 'on' : '') + '">' + micon(m) + mshort(m) + '</button>';
     }).join('') + '</div><input type="hidden" name="machine" value="' + sel + '">';
   }
   function bindSeg(root, onChange) {
@@ -243,8 +255,8 @@
     var c = C.computePeriods(V), s = c.settings, p = c.current, t = p.total;
     var claw = p.machines.claw, sp = p.machines.spiral, ms = V.location.machines;
     var inv = C.inventoryPlan(V, today());
-    var reorder = inv.summary.claw.reorderCount + inv.summary.spiral.reorderCount;
-    var html = '<h1>This period</h1><p class="muted small" style="margin-top:-8px">' + dfmt(p.start) + ' → today (' + dfmt(today()) + ')</p>';
+    var reorder = ms.reduce(function (a, m) { return a + (inv.summary[m] ? inv.summary[m].reorderCount : 0); }, 0);
+    var html = claw2Banner() + '<h1>This period</h1><p class="muted small" style="margin-top:-8px">' + dfmt(p.start) + ' → today (' + dfmt(today()) + ')</p>';
     html += '<div class="card hero"><div class="label">Pay the owner (Bayad sa owner)</div><div class="big" data-testid="owner-due">' + peso(t.owner) + '</div>' +
       '<div class="muted small">' + esc(s.locationName) + ' · ' + s.ownerPctClaw + '% of claw net' + (sp.sales ? ' + ' + s.ownerPctSpiral + '% of spiral net' : '') + '</div>' +
       (t.estimated ? '<div class="small" style="margin-top:6px">⚠️ Estimate. Do a stock count for the exact amount.</div>' : '<div class="small" style="margin-top:6px">✅ Based on real stock count.</div>') +
@@ -253,16 +265,30 @@
     if (reorder) html += '<a class="note bad" style="display:block;text-decoration:none" href="#/stock">🔔 ' + reorder + ' toy type' + (reorder > 1 ? 's need' : ' needs') + ' restocking. Tap to see.</a>';
     html += '<div class="grid2" style="margin-bottom:12px"><a class="btn" href="#/add/sale">＋ Sales</a><a class="btn sec" href="#/add/count">Count stock</a></div>';
     html += ms.map(function (m) { return machineCard(p.machines[m], s); }).join('');
-    if (ms.length > 1 || sp.sales) html += '<div class="card"><h3>Both machines</h3>' + moneyRows(t, t.estimated) +
+    if (ms.length > 1 || sp.sales) html += '<div class="card"><h3>' + (ms.length > 2 ? 'All machines' : 'Both machines') + '</h3>' + moneyRows(t, t.estimated) +
       '<div class="row"><span>Toys won' + (t.estimated ? ' <span class="pill est">estimate</span>' : '') + '</span><b>' + t.wonTotal + '</b></div>' +
       '<div class="row"><span>Toys left in machines</span><b>' + t.remainingTotal + '</b></div></div>';
     html += '<a class="btn" style="margin-top:6px" href="#/add/settle?loc=' + V.location.id + '">💸 Record owner payout &amp; close period</a>';
     return html;
   }
 
+  function claw2Banner() {
+    if (!C.claw2Pending(state)) return '';
+    var items = C.CLAW2_LOAD, l = state.locations.filter(function (x) { return /samgyup/i.test(x.name); })[0] || state.locations[0];
+    return '<div class="card" data-testid="claw2-offer" style="border:2px solid var(--pri)"><h3>🆕 2nd claw machine at ' + esc(l.name) + '</h3>' +
+      '<p class="small" style="margin:0 0 6px">Add it with the 31 toys loaded on Dec 2: ' + Object.keys(items).map(function (k) { return esc(k) + ' ' + items[k]; }).join(', ') +
+      '. ₱10 per play, about 1 win every 15 plays. Gum drop and King Joy have a ₱10 toy fee, the rest ₱30. Your other data stays as it is.</p>' +
+      '<div class="grid2"><button class="btn" type="button" id="claw2Add">✅ Add it</button><button class="btn ghost" type="button" id="claw2Hide">Not now</button></div></div>';
+  }
+  function addClaw2() {
+    var id = C.addSamgyupsalClaw2(state);
+    save(); header(); render();
+    toast(id ? '2nd claw machine added with 31 toys' : 'Already added');
+  }
+
   function viewHomeAll() {
     var o = C.overview(state), t = o.total;
-    var html = '<h1>All locations</h1><p class="muted small" style="margin-top:-8px">Current period of each location · today ' + dfmt(today()) + '</p>';
+    var html = claw2Banner() + '<h1>All locations</h1><p class="muted small" style="margin-top:-8px">Current period of each location · today ' + dfmt(today()) + '</p>';
     html += '<div class="card hero"><div class="label">Owners to pay, all locations</div><div class="big" data-testid="all-owner">' + peso(t.owner) + '</div>' +
       '<div class="muted small">Each owner is paid separately. Settle per location below.</div>' +
       '<div style="margin-top:10px" class="row"><span>Total sales</span><b data-testid="all-sales">' + peso(t.sales) + '</b></div>' +
@@ -273,7 +299,7 @@
     o.locations.forEach(function (x) {
       var l = x.location, r = x.total, est = r.estimated && r.wonTotal > 0;
       html += '<div class="card" data-testid="loc-card-' + l.id + '"><div class="mhead"><h3>📍 ' + esc(l.name) + '</h3>' + (l.shareWithOwner ? '<span class="pill">👀 in owner link</span>' : '') + '</div>' +
-        '<p class="muted tiny" style="margin:0 0 4px">Since ' + dfmt(x.current.start) + ' · ' + l.machines.map(function (m) { return m === 'claw' ? 'Claw' : 'Spiral'; }).join(' + ') + ' · owner ' + x.settings.ownerPctClaw + '%</p>' +
+        '<p class="muted tiny" style="margin:0 0 4px">Since ' + dfmt(x.current.start) + ' · ' + (function () { var n = l.machines.filter(function (m) { return C.kind(m) === 'claw'; }).length; return (n > 1 ? n + ' claws' : 'Claw') + (l.machines.indexOf('spiral') >= 0 ? ' + Spiral' : ''); })() + ' · owner ' + x.settings.ownerPctClaw + '%</p>' +
         moneyRows(r, est) + '<div class="row"><span>Toys left</span><b>' + r.remainingTotal + '</b></div>' +
         '<div class="grid2" style="margin-top:8px"><button class="btn sec" type="button" data-loc="' + l.id + '">Open</button><a class="btn" href="#/add/settle?loc=' + l.id + '">💸 Pay owner</a></div></div>';
     });
@@ -281,17 +307,19 @@
   }
 
   function machineCard(r, s) {
-    var m = r.machine, isClaw = m === 'claw';
+    var m = r.machine, isClaw = C.kind(m) === 'claw';
     var wonLabel = r.estimated ? 'Toys won <span class="pill est">estimate</span>' : 'Toys won <span class="pill ok">actual</span>';
-    var h = '<div class="card" data-testid="card-' + m + '"><div class="mhead"><h3>' + (isClaw ? '🕹️ ' : '🌀 ') + mlabel(m) + '</h3>' + mpill(m) + '</div>';
+    var h = '<div class="card" data-testid="card-' + m + '"><div class="mhead"><h3>' + micon(m) + esc(mlabel(m, s)) + '</h3>' + mpill(m, s) + '</div>';
     if (!r.sales && !r.availableTotal && !C.sumMap(r.available)) {
       h += '<p class="muted small">No sales or toys yet.' + (isClaw ? '' : ' Spiral not opened yet.') + '</p>';
     }
     h += moneyRows(r, isClaw ? r.estimated : false);
-    h += '<div class="row"><span>Plays (' + peso(isClaw ? s.playPriceClaw : s.playPriceSpiral) + ' each)</span><b>' + nfmt(r.plays, 0) + '</b></div>';
+    h += '<div class="row"><span>Plays (' + peso(C.playPrice(s, m)) + ' each)</span><b>' + nfmt(r.plays, 0) + '</b></div>';
     h += '<div class="row"><span>' + wonLabel + '</span><b>' + r.wonTotal + '</b></div>';
     h += '<div class="row"><span>Toys left' + (r.estimated ? ' <span class="pill est">estimate</span>' : '') + '</span><b>' + r.remainingTotal + '</b></div>';
-    if (isClaw && r.estimated) h += '<div class="note">Guess: 1 win every ' + s.clawPlaysPerWin + ' plays → ' + nfmt(r.exactWinsGuess) + ' ≈ ' + r.wonTotal + ' toys. Count the toys left to get the real number.</div>';
+    var fn = isClaw ? feeNote(s, Object.keys(r.available).filter(function (t) { return r.available[t] > 0; })) : '';
+    if (fn) h += '<div class="muted tiny">Toy fee ' + peso(s.clawToyFee) + ' each, except ' + fn + '.</div>';
+    if (isClaw && r.estimated) h += '<div class="note">Guess: 1 win every ' + C.playsPerWin(s, m) + ' plays → ' + nfmt(r.exactWinsGuess) + ' ≈ ' + r.wonTotal + ' toys. Count the toys left to get the real number.</div>';
     if (isClaw && r.countDate) h += '<div class="note ok">Last stock count: ' + dfmt(r.countDate) + '</div>';
     if (!isClaw) h += '<div class="note info">Every play gives 1 toy (' + peso(s.spiralToyCost) + '). Owner gets ' + s.ownerPctSpiral + '% of spiral net — <b>not confirmed yet</b>, change in Settings.</div>';
     return h + '</div>';
@@ -321,8 +349,8 @@
       '<p class="muted small" id="plays"></p>' +
       '<label for="note">Note (optional)</label><input id="note" name="note" value="' + esc(e ? e.note : '') + '" placeholder="e.g. Sales since Nov 27">';
     return { html: formShell(e ? 'Edit sales' : 'Add sales', inner, !!e), after: function (f) {
-      function upd() { var mm = f.machine.value, pr = mm === 'claw' ? V.settings.playPriceClaw : V.settings.playPriceSpiral, a = Number(f.amount.value) || 0;
-        f.querySelector('#plays').textContent = a ? '≈ ' + nfmt(a / pr, 0) + ' plays at ' + peso(pr) + (mm === 'claw' ? ' · about ' + nfmt(a / pr / V.settings.clawPlaysPerWin) + ' toys won (estimate)' : ' · ' + nfmt(a / pr, 0) + ' toys out') : ''; }
+      function upd() { var mm = f.machine.value, pr = C.playPrice(V.settings, mm), a = Number(f.amount.value) || 0;
+        f.querySelector('#plays').textContent = a ? '≈ ' + nfmt(a / pr, 0) + ' plays at ' + peso(pr) + (C.kind(mm) === 'claw' ? ' · about ' + nfmt(a / pr / C.playsPerWin(V.settings, mm)) + ' toys won (estimate)' : ' · ' + nfmt(a / pr, 0) + ' toys out') : ''; }
       bindSeg(f, upd); f.amount.addEventListener('input', upd); upd();
       f.onsubmit = function (ev) { ev.preventDefault();
         var a = Number(f.amount.value);
@@ -404,8 +432,9 @@
       inner = '<p class="muted small">Payout for period ending ' + dfmt(e.date) + '. Owner share computed then: ' + peso(e.snapshot ? e.snapshot.owner : 0) + '.</p>';
     } else {
       inner = '<div class="note info">Period ' + dfmt(p.start) + ' → the date below. After saving, a new period starts the next day.</div>' +
-        '<div class="row"><span>Claw: net ' + peso(p.machines.claw.net) + ' × ' + c.settings.ownerPctClaw + '%</span><b>' + peso(p.machines.claw.owner) + '</b></div>' +
-        '<div class="row"><span>Spiral: net ' + peso(p.machines.spiral.net) + ' × ' + c.settings.ownerPctSpiral + '%</span><b>' + peso(p.machines.spiral.owner) + '</b></div>' +
+        V.location.machines.concat(p.machines.spiral.sales && V.location.machines.indexOf('spiral') < 0 ? ['spiral'] : []).map(function (m) {
+          var r = p.machines[m]; return '<div class="row"><span>' + mshort(m) + ': net ' + peso(r.net) + ' × ' + (C.kind(m) === 'claw' ? c.settings.ownerPctClaw : c.settings.ownerPctSpiral) + '%</span><b>' + peso(r.owner) + '</b></div>';
+        }).join('') +
         '<div class="row"><span><b>Owner share due</b></span><b data-testid="settle-due">' + peso(t.owner) + '</b></div>' +
         (t.estimated ? '<div class="note">⚠️ Toys won are estimates. <a href="#/add/count">Do a stock count first</a> for the exact amount.</div>' : '');
     }
@@ -429,18 +458,18 @@
     var html = '<h1>Restock plan</h1><p class="muted small" style="margin-top:-8px">From toys won per day. Lead time ' + s.leadTimeDays + 'd + safety ' + s.safetyDays + 'd; restock every ' + s.restockEveryDays + 'd.</p>';
     V.location.machines.forEach(function (m) {
       var rows = inv.rows[m], sum = inv.summary[m];
-      html += '<div class="card" data-testid="inv-' + m + '"><div class="mhead"><h3>' + (m === 'claw' ? '🕹️ ' : '🌀 ') + mlabel(m) + '</h3>' + mpill(m) + '</div>';
+      html += '<div class="card" data-testid="inv-' + m + '"><div class="mhead"><h3>' + micon(m) + esc(mlabel(m)) + '</h3>' + mpill(m) + '</div>';
       if (!rows.length) { html += '<p class="muted small">No toys loaded yet.' + (m === 'spiral' ? ' Load toys when you open the spiral.' : '') + '</p></div>'; return; }
       if (sum.estimated) html += '<div class="note">Usage is an <b>estimate</b> until you do a stock count.</div>';
       var pct = Math.min(100, sum.payoutPct / Math.max(1, sum.target) * 100);
       html += '<div class="row"><span>Payout rate (toy cost ÷ sales)</span><b>' + nfmt(sum.payoutPct) + '% / target ' + sum.target + '%</b></div><div class="bar' + (sum.over ? ' over' : '') + '"><i style="width:' + pct + '%"></i></div>';
-      if (sum.over) html += '<div class="note bad">⚠️ Payout is above your ' + sum.target + '% target. Toys are costing too much of the sales.' + (m === 'claw' ? ' Make wins a bit harder or use cheaper toys.' : '') + '</div>';
+      if (sum.over) html += '<div class="note bad">⚠️ Payout is above your ' + sum.target + '% target. Toys are costing too much of the sales.' + (C.kind(m) === 'claw' ? ' Make wins a bit harder or use cheaper toys.' : '') + '</div>';
       html += '<table style="margin-top:10px"><thead><tr><th>Toy</th><th>Left</th><th>/day</th><th>Days</th><th>Reorder at</th><th>Par</th><th>Buy</th></tr></thead><tbody>';
       rows.forEach(function (r, i) {
         html += '<tr class="' + (r.reorderNow ? 'alert' : '') + '"><td>' + (i === 0 && r.daily > 0 ? '🔥 ' : '') + esc(r.type) + (r.reorderNow ? '<br><span class="pill bad">Reorder now</span>' : '') + '</td><td>' + r.left + '</td><td>' + nfmt(r.daily) + '</td><td>' + (r.daysLeft == null ? '—' : nfmt(r.daysLeft, 0)) + '</td><td>' + r.reorderPoint + '</td><td>' + r.par + '</td><td><b>' + r.buy + '</b></td></tr>';
       });
       html += '</tbody></table>';
-      html += '<div class="row" style="margin-top:8px"><span>Buy to reach par</span><b>' + sum.buyTotal + ' toys</b></div><div class="row"><span>Cash needed (' + peso(m === 'claw' ? s.buyCostClaw : s.buyCostSpiral) + ' each)</span><b>' + peso(sum.cashTotal) + '</b></div>';
+      html += '<div class="row" style="margin-top:8px"><span>Buy to reach par</span><b>' + sum.buyTotal + ' toys</b></div><div class="row"><span>Cash needed (' + peso(C.kind(m) === 'claw' ? s.buyCostClaw : s.buyCostSpiral) + ' each)</span><b>' + peso(sum.cashTotal) + '</b></div>';
       var fast = rows.filter(function (r) { return r.daily > 0; }).slice(0, 3).map(function (r) { return esc(r.type); });
       if (fast.length) html += '<p class="small"><b>Fastest:</b> ' + fast.join(', ') + '</p>';
       html += '</div>';
@@ -449,7 +478,8 @@
     return html;
   }
 
-  function entryText(e) {
+  function entryText(e, es) {
+    function mlabel(m) { return C.machineName(es || (state ? C.locState(state, e.loc).settings : {}), m); }
     if (e.kind === 'sale') return { ic: '💰', t: 'Sales ' + peso(e.amount), d: mlabel(e.machine) };
     if (e.kind === 'load') return { ic: '🧸', t: 'Loaded ' + C.sumMap(e.items) + ' toys', d: mlabel(e.machine) + ' · ' + Object.keys(e.items).map(function (k) { return esc(k) + ' ' + e.items[k]; }).join(', ') };
     if (e.kind === 'count') { var tot = C.sumMap(e.counts); return { ic: '🔢', t: 'Stock count: ' + tot + ' left', d: mlabel(e.machine) + ' · ' + Object.keys(e.counts).filter(function (k) { return e.counts[k]; }).map(function (k) { return esc(k) + ' ' + e.counts[k]; }).join(', ') }; }
@@ -457,12 +487,13 @@
   }
 
   function viewHistory() {
-    var cur = getCur();
+    var cur = getCur(), sc = {};
+    function sOf(id) { return sc[id] || (sc[id] = C.locState(state, id).settings); }
     var list = state.entries.filter(function (e) { return cur === 'all' || e.loc === cur; }).sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : (b.created || 0) - (a.created || 0); });
     var html = '<h1>History</h1>';
     if (!list.length) return html + '<p class="muted">Nothing yet.</p>';
     list.forEach(function (e) {
-      var x = entryText(e);
+      var x = entryText(e, sOf(e.loc));
       var route = { sale: 'sale', load: 'load', count: 'count', settlement: 'settle' }[e.kind];
       html += '<div class="card entry" data-id="' + e.id + '"><div class="ic">' + x.ic + '</div><div class="body"><div class="row" style="padding:0"><b>' + x.t + '</b><span class="muted small">' + dshort(e.date) + '</span></div>' +
         (multi() ? '<div class="tiny" data-testid="entry-loc"><span class="pill">📍 ' + esc(locName(e.loc)) + '</span></div>' : '') +
@@ -480,8 +511,8 @@
   }
 
   // Per-location fields (each location has its own prices, owner % and period start).
-  var LOC_FIELDS = [['firstPeriodStart', 'First period start date', 'date'], ['playPriceClaw', 'Claw: price per play (₱)'], ['ownerPctClaw', 'Owner % of claw net'],
-    ['clawToyFee', 'Claw: fee per toy won (₱)'], ['clawPlaysPerWin', 'Claw: about 1 win every … plays'],
+  var LOC_FIELDS = [['firstPeriodStart', 'First period start date', 'date'], ['ownerPctClaw', 'Owner % of claw net'],
+    ['clawToyFee', 'Claw: toy fee per toy won (₱), for toys without their own fee'],
     ['playPriceSpiral', 'Spiral: price per play (₱)', null, 'spiral'], ['ownerPctSpiral', 'Owner % of spiral net (not confirmed yet)', null, 'spiral'], ['spiralToyCost', 'Spiral: toy cost per play (₱)', null, 'spiral']];
   var SETTING_FIELDS = [
     ['Restock plan (all locations)', [['leadTimeDays', 'Supplier lead time (days)'], ['safetyDays', 'Safety stock (days)'], ['restockEveryDays', 'Days between restocks'], ['buyCostClaw', 'Cost to buy 1 claw toy (₱)'], ['buyCostSpiral', 'Cost to buy 1 spiral toy (₱)'], ['targetPayoutPct', 'Target max payout rate (%)']]]
@@ -495,8 +526,16 @@
       var used = state.entries.some(function (e) { return e.loc === l.id; });
       html += '<div class="card" data-testid="loc-set-' + i + '"><h3>📍 ' + esc(l.name) + '</h3>' +
         '<label for="s_name_' + i + '">Location name</label><input id="s_name_' + i + '" name="name_' + i + '" value="' + esc(l.name) + '">' +
-        '<label>Machines here</label><div class="checks"><label class="chk"><input type="checkbox" id="s_mclaw_' + i + '"' + (l.machines.indexOf('claw') >= 0 ? ' checked' : '') + '> 🕹️ Claw</label>' +
-        '<label class="chk"><input type="checkbox" id="s_mspiral_' + i + '"' + (hasSp ? ' checked' : '') + '> 🌀 Spiral</label></div>' +
+        '<label>Claw machines here</label>' + l.machines.filter(function (m) { return C.kind(m) === 'claw'; }).map(function (m) {
+          var cfg = (l.machineCfg || {})[m] || {}, k = i + '_' + m, ls2 = C.locState(state, l.id).settings;
+          var usedM = state.entries.some(function (e) { return e.loc === l.id && e.machine === m; });
+          return '<div class="mach" data-testid="mach-' + k + '"><label for="s_mname_' + k + '">Name</label><input id="s_mname_' + k + '" value="' + esc(C.machineName(ls2, m)) + '">' +
+            '<div class="grid2"><div><label for="s_mprice_' + k + '">₱ per play</label><input id="s_mprice_' + k + '" type="number" inputmode="decimal" step="any" min="0" value="' + esc(C.playPrice(ls2, m)) + '"></div>' +
+            '<div><label for="s_mppw_' + k + '">1 win every … plays</label><input id="s_mppw_' + k + '" type="number" inputmode="decimal" step="any" min="0" value="' + esc(C.playsPerWin(ls2, m)) + '"></div></div>' +
+            (m !== 'claw' && !usedM ? '<button class="btn danger sm" style="margin-top:8px" type="button" data-rmmach="' + i + ':' + m + '">Remove this machine</button>' : '') + '</div>';
+        }).join('') +
+        '<button class="btn sec sm" style="margin-top:8px" type="button" data-addclaw="' + i + '">＋ Add claw machine</button>' +
+        '<label class="chk"><input type="checkbox" id="s_mspiral_' + i + '"' + (hasSp ? ' checked' : '') + '> 🌀 Spiral machine here</label>' +
         '<label class="chk"><input type="checkbox" id="s_share_' + i + '"' + (l.shareWithOwner ? ' checked' : '') + '> 👀 Include in owner link</label>';
       LOC_FIELDS.forEach(function (f) {
         if (f[3] === 'spiral' && !hasSp) return;
@@ -516,20 +555,37 @@
       html += '</div>';
     });
     html += '<button class="btn" type="submit">Save settings</button></form>';
-    html += '<div class="card" style="margin-top:12px"><h3>Toy types</h3><div class="chips">' + state.toyTypes.map(function (t, i) { return '<span class="chip">' + esc(t) + '<button type="button" data-rmtype="' + i + '" aria-label="Remove ' + esc(t) + '">✕</button></span>'; }).join('') + '</div>' +
+    html += '<div class="card" style="margin-top:12px" data-testid="toy-card"><h3>Toy types &amp; toy fees</h3>' +
+      '<p class="muted tiny" style="margin:0 0 6px">Toy fee = amount taken from sales for each toy won (before the owner\'s %). Blank = the location\'s claw toy fee (' + peso(state.locations[0].settings.clawToyFee) + '). Same fee at every location.</p>' +
+      state.toyTypes.map(function (t, i) {
+        var f = (s.toyFees || {})[t], has = f !== undefined && f !== null && f !== '';
+        return '<div class="toyrow"><span class="name">' + esc(t) + '</span><span class="muted small">₱</span><input id="s_fee_' + i + '" aria-label="Toy fee for ' + esc(t) + '" type="number" inputmode="decimal" step="any" min="0" placeholder="' + esc(state.locations[0].settings.clawToyFee) + '" value="' + (has ? esc(f) : '') + '">' +
+          '<button type="button" class="rm" data-rmtype="' + i + '" aria-label="Remove ' + esc(t) + '">✕</button></div>';
+      }).join('') +
+      '<button type="button" class="btn sec" id="saveFees" style="margin-top:10px">Save toy fees</button>' +
       '<div class="inline" style="margin-top:10px"><input id="newType" placeholder="New toy type"><button type="button" class="btn sec sm" id="addType">Add</button></div><p class="muted tiny">Removing a type only hides it from forms. Old entries keep it.</p></div>';
+    if (!(state.flags && state.flags.claw2Added)) html += '<div class="card"><button class="btn sec" type="button" id="claw2Settings">🆕 Add the 2nd Samgyupsal claw machine (31 toys)</button></div>';
     html += '<div class="card stack"><h3>Backup</h3><button class="btn sec" id="exp" type="button">⬇️ Export backup (JSON)</button>' +
       '<label class="btn ghost" style="margin:10px 0 0;font-weight:700" for="imp">⬆️ Import backup</label><input id="imp" type="file" accept="application/json,.json" style="display:none">' +
       '<p class="muted tiny">Export often and keep the file in Google Drive or Messenger. Clearing the browser deletes the data.</p>' +
       '<button class="btn danger" id="reset" type="button">Reset to starting data</button></div>' +
-      '<p class="muted tiny" style="text-align:center">Claw Tracker v1.2 · ' + state.locations.length + ' locations · ' + state.entries.length + ' entries</p>';
+      '<p class="muted tiny" style="text-align:center">Claw Tracker v1.3 · ' + state.locations.length + ' locations · ' + state.entries.length + ' entries</p>';
     return { html: html, after: function () {
       var sf = document.getElementById('sf');
-      sf.onsubmit = function (ev) { ev.preventDefault();
+      function collect() {
         state.locations.forEach(function (l, i) {
           var nm = (document.getElementById('s_name_' + i).value || '').trim(); if (nm) l.name = nm;
-          var ms = []; if (document.getElementById('s_mclaw_' + i).checked) ms.push('claw'); if (document.getElementById('s_mspiral_' + i).checked) ms.push('spiral');
-          l.machines = ms.length ? ms : ['claw'];
+          l.machineCfg = l.machineCfg || {};
+          var claws = l.machines.filter(function (m) { return C.kind(m) === 'claw'; });
+          claws.forEach(function (m) {
+            var k = i + '_' + m, cfg = l.machineCfg[m] = l.machineCfg[m] || {};
+            var name = (document.getElementById('s_mname_' + k).value || '').trim();
+            var price = Number(document.getElementById('s_mprice_' + k).value), ppw = Number(document.getElementById('s_mppw_' + k).value);
+            if (name) cfg.name = name; else delete cfg.name;
+            if (m === 'claw') { if (price > 0) l.settings.playPriceClaw = price; if (ppw > 0) l.settings.clawPlaysPerWin = ppw; }
+            else { cfg.playPrice = price > 0 ? price : 10; cfg.playsPerWin = ppw > 0 ? ppw : 15; }
+          });
+          l.machines = claws.concat(document.getElementById('s_mspiral_' + i).checked ? ['spiral'] : []);
           l.shareWithOwner = document.getElementById('s_share_' + i).checked;
           LOC_FIELDS.forEach(function (f) {
             var el = document.getElementById('s_' + f[0] + '_' + i); if (!el) return;
@@ -541,8 +597,35 @@
           if (!(l.settings.playPriceSpiral > 0)) l.settings.playPriceSpiral = 10;
           if (!(l.settings.clawPlaysPerWin > 0)) l.settings.clawPlaysPerWin = 15;
         });
+        state.settings.toyFees = state.settings.toyFees || {};
+        state.toyTypes.forEach(function (t, j) {
+          var el = document.getElementById('s_fee_' + j); if (!el) return;
+          var v = el.value.trim();
+          // blank = use the location's toy fee (kept as null so the default ₱10 for Gum drop / King Joy is not re-added)
+          state.settings.toyFees[t] = v === '' || !isFinite(Number(v)) || Number(v) < 0 ? null : Number(v);
+        });
         SETTING_FIELDS.forEach(function (g) { g[1].forEach(function (f) { var v = sf[f[0]].value; if ((f[2] || 'number') === 'number') { v = Number(v); if (!isFinite(v) || v < 0) v = C.DEFAULT_SETTINGS[f[0]]; } else if (!v) v = C.DEFAULT_SETTINGS[f[0]]; state.settings[f[0]] = v; }); });
-        save(); header(); render(); toast('Settings saved'); };
+      }
+      sf.onsubmit = function (ev) { ev.preventDefault(); collect(); save(); header(); render(); toast('Settings saved'); };
+      document.getElementById('saveFees').onclick = function () { collect(); save(); render(); toast('Toy fees saved'); };
+      var c2 = document.getElementById('claw2Settings'); if (c2) c2.onclick = function () { collect(); addClaw2(); };
+      app.querySelectorAll('[data-addclaw]').forEach(function (b) { b.onclick = function () {
+        collect(); var l = state.locations[+b.dataset.addclaw], id = C.nextClawId(l);
+        var lastClaw = l.machines.filter(function (m) { return C.kind(m) === 'claw'; }).pop();
+        l.machines.splice(l.machines.indexOf(lastClaw) + 1, 0, id);
+        l.machineCfg = l.machineCfg || {};
+        l.machineCfg[id] = { name: 'Claw machine ' + id.slice(4), playPrice: Number(l.settings.playPriceClaw) || 10, playsPerWin: Number(l.settings.clawPlaysPerWin) || 15 };
+        if (!l.machineCfg.claw) l.machineCfg.claw = {};
+        if (!l.machineCfg.claw.name) l.machineCfg.claw.name = 'Claw machine 1';
+        save(); render(); toast('Claw machine added to ' + l.name);
+      }; });
+      app.querySelectorAll('[data-rmmach]').forEach(function (b) { b.onclick = function () {
+        var parts = b.dataset.rmmach.split(':'), l = state.locations[+parts[0]], m = parts[1];
+        if (!l || m === 'claw' || state.entries.some(function (e) { return e.loc === l.id && e.machine === m; })) return;
+        if (!confirm('Remove ' + C.machineName(C.locState(state, l.id).settings, m) + '?')) return;
+        collect(); l.machines = l.machines.filter(function (x) { return x !== m; }); if (l.machineCfg) delete l.machineCfg[m];
+        save(); render();
+      }; });
       document.getElementById('addLoc').onclick = function () {
         state.locations.push(C.newLocation('New location', { machines: ['claw'], share: false, settings: { firstPeriodStart: today() } }));
         save(); render(); toast('Location added. Rename it below.');
@@ -687,6 +770,7 @@
   function ownerSection(d, many) {
     var c = C.computePeriods(d), s = c.settings, p = c.current, t = p.total, claw = p.machines.claw, sp = p.machines.spiral, loc = d.location;
     var spOn = loc.machines.indexOf('spiral') >= 0 && (sp.sales > 0 || C.sumMap(sp.available) > 0);
+    var shown = loc.machines.filter(function (m) { return C.kind(m) === 'claw'; }).concat(spOn ? ['spiral'] : []);
     var html = '<section data-testid="owner-section-' + loc.id + '">' + (many ? '<h2>📍 ' + esc(loc.name) + '</h2>' : '');
     html += '<div class="card hero"><div class="label">' + (many ? '' : '📍 ' + esc(loc.name) + ' · ') + 'Owner share this period</div><div class="big" data-testid="owner-share">' + peso(t.owner) + '</div>' +
       '<div class="muted small">' + dfmt(p.start) + ' → ' + dfmt(today()) + ' · ' + s.ownerPctClaw + '% of claw net' + (spOn ? ' + ' + s.ownerPctSpiral + '% of spiral net' : '') + '</div>' +
@@ -695,15 +779,15 @@
       '<div class="row"><span>Toy fees</span><b>− ' + peso(t.toyFee) + '</b></div>' +
       '<div class="row"><span>Net</span><b>' + peso(t.net) + '</b></div>' +
       '<div class="row"><span>Laarni\'s share</span><b data-testid="owner-laarni">' + peso(t.mine) + '</b></div></div>';
-    [claw].concat(spOn ? [sp] : []).forEach(function (r) {
-      var isClaw = r.machine === 'claw';
-      html += '<div class="card" data-testid="owner-card-' + r.machine + '"><div class="mhead"><h3>' + (isClaw ? '🕹️ ' : '🌀 ') + mlabel(r.machine) + '</h3>' + mpill(r.machine) + '</div>' +
+    shown.map(function (m) { return p.machines[m]; }).forEach(function (r) {
+      var isClaw = C.kind(r.machine) === 'claw', fn = isClaw ? feeNote(s, Object.keys(r.available).filter(function (t) { return r.available[t] > 0; })) : '';
+      html += '<div class="card" data-testid="owner-card-' + r.machine + '"><div class="mhead"><h3>' + micon(r.machine) + esc(mlabel(r.machine, s)) + '</h3>' + mpill(r.machine, s) + '</div>' +
         ownerMoney(r, isClaw ? s.ownerPctClaw : s.ownerPctSpiral, isClaw && r.estimated && r.wonTotal > 0) +
-        '<div class="row"><span>Plays (' + peso(isClaw ? s.playPriceClaw : s.playPriceSpiral) + ' each)</span><b>' + nfmt(r.plays, 0) + '</b></div>' +
+        '<div class="row"><span>Plays (' + peso(C.playPrice(s, r.machine)) + ' each)</span><b>' + nfmt(r.plays, 0) + '</b></div>' +
         '<div class="row"><span>Toys in machine this period</span><b>' + C.sumMap(r.available) + '</b></div>' +
         '<div class="row"><span>Toys won' + (r.estimated ? ' <span class="pill est">estimate</span>' : ' <span class="pill ok">actual</span>') + '</span><b>' + r.wonTotal + '</b></div>' +
         '<div class="row"><span>Toys left' + (r.estimated ? ' <span class="pill est">estimate</span>' : '') + '</span><b>' + r.remainingTotal + '</b></div>' +
-        (isClaw ? '<div class="muted tiny">Toy fee ' + peso(s.clawToyFee) + ' per toy won.' + (r.countDate ? ' Last stock count: ' + dfmt(r.countDate) + '.' : '') + '</div>' : '<div class="muted tiny">Every play gives 1 toy (' + peso(s.spiralToyCost) + ').</div>') +
+        (isClaw ? '<div class="muted tiny">Toy fee ' + peso(s.clawToyFee) + ' per toy won' + (fn ? ' (' + fn + ')' : '') + '.' + (r.countDate ? ' Last stock count: ' + dfmt(r.countDate) + '.' : '') + '</div>' : '<div class="muted tiny">Every play gives 1 toy (' + peso(s.spiralToyCost) + ').</div>') +
         '</div>';
     });
     var paid = d.entries.filter(function (e) { return e.kind === 'settlement'; }).sort(function (a, b) { return a.date < b.date ? 1 : -1; });
@@ -716,7 +800,7 @@
     html += '<h3 style="margin:14px 0 8px">Recent activity' + (many ? ' · ' + esc(loc.name) : '') + '</h3>';
     if (!list.length) html += '<p class="muted">Nothing yet.</p>';
     list.forEach(function (e) {
-      var x = entryText(e);
+      var x = entryText(e, s);
       html += '<div class="card entry" data-testid="owner-entry"><div class="ic">' + x.ic + '</div><div class="body"><div class="row" style="padding:0"><b>' + x.t + '</b><span class="muted small">' + dshort(e.date) + '</span></div>' +
         '<div class="muted small">' + x.d + '</div>' + (e.note ? '<div class="small">📝 ' + esc(e.note) + '</div>' : '') + '</div></div>';
     });

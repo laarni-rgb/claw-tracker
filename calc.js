@@ -2,8 +2,11 @@
 (function (root) {
   'use strict';
 
-  var MACHINES = ['claw', 'spiral'];
+  var MACHINES = ['claw', 'spiral'];            // always computed (old behaviour); extra claws: 'claw2', 'claw3', ...
   var MACHINE_LABEL = { claw: 'Claw machine', spiral: 'Spiral machine' };
+  function kind(m) { return /^spiral/.test(String(m)) ? 'spiral' : 'claw'; }
+  function validMachine(m) { return /^(claw([2-9]|[1-9]\d)?|spiral)$/.test(String(m)); }
+  function clawNo(m) { return m === 'claw' ? 1 : parseInt(String(m).slice(4), 10) || 1; }
 
   var DEFAULT_SETTINGS = {
     locationName: 'Samgyupsal Place',
@@ -33,6 +36,36 @@
   var FIRST_LOC_NAME = 'Samgyupsal (rename me)';
   var ALLEN_LOAD = { 'Regular bear': 8, 'Care bear': 4, 'Fluffy ball': 3, 'Labubu': 4, 'Labubu box': 4, 'Wonder egg': 6, 'Keromi': 2, 'Squish': 2 };
   var ALLEN_TYPES = ['Fluffy ball', 'Wonder egg', 'Keromi', 'Squish'];
+
+  // Samgyupsal 2nd claw machine (Dec 2, 2026): 31 toys. Applied only when Laarni taps "Add it" (or for new installs).
+  var CHEAP_TOYS = ['Gum drop', 'King Joy'];
+  var CLAW2_LOAD = { 'Regular bear': 10, 'Care bear': 3, 'Labubu box': 4, 'Kitty chain': 2, 'Keromi box': 2, 'Squish': 2, 'Gum drop': 4, 'King Joy': 4 };
+  var CLAW2_TYPES = ['Kitty chain', 'Gum drop', 'King Joy', 'Squish'];
+  function nextClawId(loc) { for (var i = 2; i < 100; i++) if (loc.machines.indexOf('claw' + i) < 0) return 'claw' + i; return 'claw99'; }
+  function samgyupsalLoc(state) {
+    var l = (state.locations || []).filter(function (x) { return /samgyup/i.test(x.name); })[0];
+    return l || (state.locations || []).filter(function (x) { return x.id === 'loc1'; })[0] || (state.locations || [])[0];
+  }
+  function claw2Pending(state) { var f = state.flags || {}; return !f.claw2Added && !f.claw2Dismissed && !!samgyupsalLoc(state); }
+  function addSamgyupsalClaw2(state) {
+    state.flags = state.flags || {};
+    if (state.flags.claw2Added) return null;
+    var loc = samgyupsalLoc(state); if (!loc) return null;
+    state.flags.claw2Added = true;
+    if (state.entries.some(function (e) { return e.id === 'samg-claw2-load-20261202'; })) return null;
+    var id = nextClawId(loc);
+    loc.machines.splice(loc.machines.indexOf('claw') + 1, 0, id);
+    loc.machineCfg = loc.machineCfg || {};
+    loc.machineCfg[id] = { name: 'Claw machine 2', playPrice: 10, playsPerWin: 15 };
+    if (!loc.machineCfg.claw) loc.machineCfg.claw = {};
+    if (!loc.machineCfg.claw.name) loc.machineCfg.claw.name = 'Claw machine 1';
+    CLAW2_TYPES.forEach(function (t) { if (state.toyTypes.indexOf(t) < 0) state.toyTypes.push(t); });
+    state.settings.toyFees = state.settings.toyFees || {};
+    CHEAP_TOYS.forEach(function (t) { if (state.settings.toyFees[t] === undefined) state.settings.toyFees[t] = 10; });
+    state.entries.push({ id: 'samg-claw2-load-20261202', created: Date.parse('2026-12-02T17:00:00+08:00'), kind: 'load', machine: id, loc: loc.id,
+      date: '2026-12-02', items: Object.assign({}, CLAW2_LOAD), note: 'First load (2nd claw machine)' });
+    return id;
+  }
 
   function pick(o, keys) { var r = {}; keys.forEach(function (k) { if (o && o[k] !== undefined) r[k] = o[k]; }); return r; }
   function newLocation(name, opt) {
@@ -81,6 +114,8 @@
     };
     st.entries.forEach(function (x) { x.loc = 'loc1'; });
     addAllenOneStore(st);
+    st.settings.toyFees = { 'Gum drop': 10, 'King Joy': 10 }; st.flags.cheapToyFees = true;
+    addSamgyupsalClaw2(st);
     return st;
   }
 
@@ -119,17 +154,45 @@
     return out;
   }
 
-  function playPrice(s, m) { return num(m === 'claw' ? s.playPriceClaw : s.playPriceSpiral, 10) || 10; }
-  function ownerPct(s, m) { return num(m === 'claw' ? s.ownerPctClaw : s.ownerPctSpiral); }
+  function cfgOf(s, m) { return (s && s.machineCfg && s.machineCfg[m]) || {}; }
+  // Price per play: extra claw machines can have their own price (falls back to the location's claw price).
+  function playPrice(s, m) {
+    if (kind(m) === 'spiral') return num(s.playPriceSpiral, 10) || 10;
+    var c = cfgOf(s, m);
+    return (m !== 'claw' && num(c.playPrice) > 0 ? num(c.playPrice) : num(s.playPriceClaw, 10)) || 10;
+  }
+  function playsPerWin(s, m) {
+    var c = cfgOf(s, m);
+    return (m !== 'claw' && num(c.playsPerWin) > 0 ? num(c.playsPerWin) : num(s.clawPlaysPerWin, 15)) || 15;
+  }
+  function ownerPct(s, m) { return num(kind(m) === 'claw' ? s.ownerPctClaw : s.ownerPctSpiral); }
+  // Toy fee for one toy type: per-toy override (Settings → Toy types), else the location's claw toy fee.
+  function toyFee(s, type) {
+    var f = s && s.toyFees;
+    if (f && f[type] !== undefined && f[type] !== null && f[type] !== '' && isFinite(Number(f[type]))) return Number(f[type]);
+    return num(s.clawToyFee);
+  }
+  function machineName(s, m) {
+    var c = cfgOf(s, m);
+    if (c.name) return String(c.name);
+    if (kind(m) === 'spiral') return MACHINE_LABEL.spiral;
+    var list = (s && s.machineList) || [];
+    var claws = list.filter(function (x) { return kind(x) === 'claw'; });
+    if (m === 'claw' && claws.length <= 1) return MACHINE_LABEL.claw;
+    return 'Claw machine ' + clawNo(m);
+  }
 
-  // Money split for one machine. toysWon only matters for claw.
-  function settle(machine, sales, toysWon, s) {
-    var toyFee;
-    if (machine === 'claw') toyFee = toysWon * num(s.clawToyFee);
-    else toyFee = (sales / playPrice(s, 'spiral')) * num(s.spiralToyCost);
-    var net = sales - toyFee;
+  // Money split for one machine. Claw: sum of each won toy's fee (wonMap) or toysWon × location fee.
+  function settle(machine, sales, toysWon, s, wonMap) {
+    var toyFeeTotal;
+    if (kind(machine) === 'claw') {
+      if (wonMap) { toyFeeTotal = 0; for (var t in wonMap) toyFeeTotal += num(wonMap[t]) * toyFee(s, t); }
+      else toyFeeTotal = toysWon * num(s.clawToyFee);
+    } else toyFeeTotal = (sales / playPrice(s, 'spiral')) * num(s.spiralToyCost);
+    var toyFee_ = toyFeeTotal;
+    var net = sales - toyFee_;
     var owner = net > 0 ? net * ownerPct(s, machine) / 100 : 0;
-    return { sales: round2(sales), toyFee: round2(toyFee), net: round2(net), owner: round2(owner), mine: round2(net - owner) };
+    return { sales: round2(sales), toyFee: round2(toyFee_), net: round2(net), owner: round2(owner), mine: round2(net - owner) };
   }
 
   // One machine within one period.
@@ -146,7 +209,7 @@
     var available = addInto(clone(startStock), loaded);
     var won = {}, remaining, estimated, countDate = null, wonEstPart = 0;
 
-    function estWins(p) { return machine === 'claw' ? Math.round(p / (num(s.clawPlaysPerWin, 15) || 15)) : Math.round(p); }
+    function estWins(p) { return kind(machine) === 'claw' ? Math.round(p / playsPerWin(s, machine)) : Math.round(p); }
 
     if (counts.length) {
       var last = counts[counts.length - 1];
@@ -173,24 +236,31 @@
     }
     Object.keys(remaining).forEach(function (k) { if (remaining[k] < 0) remaining[k] = 0; });
     var wonTotal = sumMap(won);
-    var money = settle(machine, sales, wonTotal, s);
+    var money = settle(machine, sales, wonTotal, s, won);
     // claw: when nothing counted, toys won guess = plays / playsPerWin
     var payoutPct = sales > 0 ? money.toyFee / sales * 100 : 0;
     return Object.assign(money, {
       machine: machine, plays: round2(plays), loaded: loaded, startStock: startStock, available: available,
       won: won, wonTotal: wonTotal, remaining: remaining, remainingTotal: sumMap(remaining),
       estimated: estimated, countDate: countDate, payoutPct: round2(payoutPct),
-      exactWinsGuess: machine === 'claw' ? round2(plays / (num(s.clawPlaysPerWin, 15) || 15)) : round2(plays)
+      exactWinsGuess: kind(machine) === 'claw' ? round2(plays / playsPerWin(s, machine)) : round2(plays)
     });
   }
 
-  function combine(a, b) {
-    var o = {};
-    ['sales', 'toyFee', 'net', 'owner', 'mine'].forEach(function (k) { o[k] = round2(a[k] + b[k]); });
-    o.remainingTotal = a.remainingTotal + b.remainingTotal;
-    o.wonTotal = a.wonTotal + b.wonTotal;
-    o.estimated = a.estimated || b.estimated;
+  function combine(list) {
+    var o = { sales: 0, toyFee: 0, net: 0, owner: 0, mine: 0, remainingTotal: 0, wonTotal: 0, estimated: false };
+    list.forEach(function (a) {
+      ['sales', 'toyFee', 'net', 'owner', 'mine'].forEach(function (k) { o[k] = round2(o[k] + a[k]); });
+      o.remainingTotal += a.remainingTotal; o.wonTotal += a.wonTotal; o.estimated = o.estimated || a.estimated;
+    });
     return o;
+  }
+  // Machines to compute: claw + spiral always, plus the location's extra machines and any found in entries.
+  function machineList(state) {
+    var out = MACHINES.slice();
+    ((state.location && state.location.machines) || []).concat((state.entries || []).map(function (e) { return e.machine; }))
+      .forEach(function (m) { if (validMachine(m) && out.indexOf(m) < 0) out.push(m); });
+    return out;
   }
 
   // Build all periods. A settlement on date D closes the period that includes D.
@@ -208,15 +278,16 @@
         if (periods[i].end === null || e.date <= periods[i].end) { periods[i].list.push(e); break; }
       }
     });
-    var stock = { claw: {}, spiral: {} };
+    var ml = machineList(state), stock = {};
+    ml.forEach(function (m) { stock[m] = {}; });
     periods.forEach(function (p) {
       p.machines = {};
-      MACHINES.forEach(function (m) {
+      ml.forEach(function (m) {
         var r = machinePeriod(m, p.list, stock[m], s);
         p.machines[m] = r;
         stock[m] = clone(r.remaining);
       });
-      p.total = combine(p.machines.claw, p.machines.spiral);
+      p.total = combine(ml.map(function (m) { return p.machines[m]; }));
     });
     return { settings: s, periods: periods, current: periods[periods.length - 1] };
   }
@@ -226,8 +297,8 @@
     today = today || todayStr();
     var c = computePeriods(state), s = c.settings;
     var lead = num(s.leadTimeDays), safety = num(s.safetyDays), every = num(s.restockEveryDays);
-    var out = { claw: [], spiral: [] }, summary = {};
-    MACHINES.forEach(function (m) {
+    var out = {}, summary = {};
+    machineList(state).forEach(function (m) {
       var wonAll = {}, firstLoad = {}, estimated = false;
       c.periods.forEach(function (p) {
         addInto(wonAll, p.machines[m].won);
@@ -237,7 +308,7 @@
         });
       });
       var remaining = c.current.machines[m].remaining;
-      var cost = num(m === 'claw' ? s.buyCostClaw : s.buyCostSpiral);
+      var cost = num(kind(m) === 'claw' ? s.buyCostClaw : s.buyCostSpiral);
       var types = Object.keys(Object.assign({}, firstLoad, remaining));
       var rows = types.map(function (t) {
         var since = firstLoad[t] || s.firstPeriodStart;
@@ -287,17 +358,26 @@
       if (!l.id || seen[l.id]) l.id = 'L' + uid();
       seen[l.id] = true;
       l.name = String(l.name || ('Location ' + (i + 1))).trim() || ('Location ' + (i + 1));
-      l.machines = (Array.isArray(l.machines) ? l.machines : MACHINES).filter(function (m) { return MACHINES.indexOf(m) >= 0; });
-      if (!l.machines.length) l.machines = ['claw'];
+      l.machines = (Array.isArray(l.machines) ? l.machines : MACHINES).filter(function (m, j, a) { return validMachine(m) && a.indexOf(m) === j; });
+      if (!l.machines.some(function (m) { return kind(m) === 'claw'; })) l.machines.unshift('claw');
+      l.machineCfg = l.machineCfg && typeof l.machineCfg === 'object' ? l.machineCfg : {};
       l.shareWithOwner = !!l.shareWithOwner;
       l.settings = Object.assign(pick(o.settings, LOC_KEYS), l.settings || {});
     });
+    // Per-toy fees (v1.3). Old data had none = every toy uses the location fee, so nothing changes for it.
+    o.settings.toyFees = o.settings.toyFees && typeof o.settings.toyFees === 'object' ? Object.assign({}, o.settings.toyFees) : {};
+    o.flags = o.flags || {};
+    if (!o.flags.cheapToyFees) {
+      o.flags.cheapToyFees = true;
+      CHEAP_TOYS.forEach(function (t) { if (o.settings.toyFees[t] === undefined) o.settings.toyFees[t] = 10; });
+    }
     var first = o.locations[0].id;
     o.entries.forEach(function (e) {
       if (!e.id) e.id = uid();
       if (!e.date || !/^\d{4}-\d{2}-\d{2}$/.test(e.date)) throw new Error('Bad date in backup.');
       if (['sale', 'load', 'count', 'settlement'].indexOf(e.kind) < 0) throw new Error('Unknown entry type: ' + e.kind);
       if (!e.loc || !seen[e.loc]) e.loc = first;
+      if (e.kind !== 'settlement' && !validMachine(e.machine)) e.machine = 'claw';
     });
     o.version = 2;
     return o;
@@ -308,7 +388,7 @@
     var loc = findLoc(state, id);
     return {
       version: state.version, location: loc, toyTypes: state.toyTypes,
-      settings: Object.assign({}, DEFAULT_SETTINGS, state.settings || {}, loc.settings || {}, { locationName: loc.name }),
+      settings: Object.assign({}, DEFAULT_SETTINGS, state.settings || {}, loc.settings || {}, { locationName: loc.name, machineCfg: loc.machineCfg || {}, machineList: (loc.machines || []).slice() }),
       entries: (state.entries || []).filter(function (e) { return e.loc === loc.id; })
     };
   }
@@ -334,6 +414,8 @@
     computePeriods: computePeriods, inventoryPlan: inventoryPlan, validateState: validateState,
     LOC_KEYS: LOC_KEYS, FIRST_LOC_NAME: FIRST_LOC_NAME, ALLEN_LOAD: ALLEN_LOAD, newLocation: newLocation, findLoc: findLoc,
     addAllenOneStore: addAllenOneStore, locState: locState, overview: overview,
+    kind: kind, validMachine: validMachine, playPrice: playPrice, playsPerWin: playsPerWin, toyFee: toyFee, machineName: machineName,
+    machineList: machineList, nextClawId: nextClawId, CLAW2_LOAD: CLAW2_LOAD, claw2Pending: claw2Pending, addSamgyupsalClaw2: addSamgyupsalClaw2,
     todayStr: todayStr, addDays: addDays, daysBetween: daysBetween, uid: uid, sumMap: sumMap, round2: round2
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

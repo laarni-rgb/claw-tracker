@@ -1,5 +1,5 @@
 /* Offline cache for Claw Tracker. Bump VERSION when files change. */
-var VERSION = 'claw-tracker-v4';
+var VERSION = 'claw-tracker-v5';
 var FILES = ['./', './index.html', './styles.css', './calc.js', './sync.js', './app.js', './manifest.webmanifest'];
 self.addEventListener('install', function (e) {
   // cache: 'reload' skips the browser's HTTP cache so a new version never caches old files.
