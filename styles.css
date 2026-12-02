@@ -64,3 +64,9 @@ body.owner{padding-bottom:calc(24px + env(safe-area-inset-bottom))}
 .checks{display:flex;gap:16px;flex-wrap:wrap}
 label.chk{display:flex;align-items:center;gap:10px;font-weight:600;margin:10px 0 0}
 label.chk input{width:24px;height:24px;min-height:0;margin:0;accent-color:var(--pri)}
+.mach{border:1px solid var(--line);border-radius:12px;padding:4px 10px 10px;margin-top:8px;background:#faf8ff}
+.mach label{margin-top:8px}
+.toyrow{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--line)}
+.toyrow .name{flex:1;font-weight:600}
+.toyrow input{width:84px;min-height:44px;text-align:center;padding:6px}
+.toyrow .rm{border:0;background:var(--badbg);color:var(--bad);border-radius:99px;width:36px;height:36px;font-size:16px}

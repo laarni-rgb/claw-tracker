@@ -30,6 +30,24 @@ selected, the app asks which location first. History shows each entry's
 location. Old data and old backup files are upgraded automatically: everything
 becomes the first location and nothing is lost.
 
+**More than one claw machine per location.** Settings → Locations →
+"＋ Add claw machine". Each claw machine has its own name, price per play and
+win rate (about 1 win every … plays), and its own sales, toys, stock counts and
+restock plan. Pick the machine (Claw 1 / Claw 2 / Spiral) on the Add screens.
+The location's owner is paid for all its machines together.
+
+**2nd claw machine at Samgyupsal (Dec 2, 2026).** Home shows a card
+"🆕 2nd claw machine at Samgyupsal". Tap **✅ Add it** to add *Claw machine 2*
+(₱10 per play, 1 win per 15 plays) with its first load of 31 toys:
+10 Regular bear, 3 Care bear, 4 Labubu box, 2 Kitty chain, 2 Keromi box,
+2 Squish, 4 Gum drop, 4 King Joy. It only adds; nothing you entered is changed.
+"Not now" hides the card; Settings still has a button to add it later.
+
+**Toy fees per toy type.** Settings → Toy types & toy fees. Each toy can have
+its own fee (Gum drop and King Joy start at ₱10). Blank = the location's claw
+toy fee (₱30). Net = sales − the fee of every toy won; the owner gets their %
+of that net. Estimates (before a stock count) use the estimated mix of toys.
+
 Toy types are shared by all locations. "Surprise egg" and "Wonder egg" are
 kept as separate types (the app has no alias feature); same for "Keromi box"
 and "Keromi".
